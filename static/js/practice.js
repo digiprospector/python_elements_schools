@@ -265,14 +265,28 @@ function collectAnswer(answerMode) {
     };
 }
 
-function persistAnswerRecord(problemId, payload) {
+function persistAnswerRecord(problem, payload) {
+    const requestBody = {
+        user_answer: payload.user_answer
+    };
+
+    if (problem.generated_locally) {
+        requestBody.problem = {
+            question: problem.question,
+            num1: problem.num1,
+            num2: problem.num2,
+            answer: problem.answer,
+            type: problem.type,
+            tags: problem.tags
+        };
+    } else {
+        requestBody.problem_id = problem.id;
+    }
+
     fetch('/api/submit_answer', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-            problem_id: problemId,
-            ...payload
-        })
+        body: JSON.stringify(requestBody)
     })
         .then((res) => res.json())
         .then((data) => {
@@ -315,6 +329,198 @@ function attachAnswerKeyHandlers() {
             }
         });
     }
+}
+
+function randomInt(min, max) {
+    return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function fillTemplate(templateText, values) {
+    return templateText.replace(/\{(\w+)\}/g, (_, key) => String(values[key]));
+}
+
+function buildMixedResultTag(answer) {
+    if (answer <= 20) {
+        return '结果小于等于20';
+    }
+    if (answer <= 50) {
+        return '结果21到50';
+    }
+    return '结果大于50';
+}
+
+function buildDivisionTemplateProblem(template, scopeTags) {
+    const divisor = randomInt(2, 9);
+    const quotient = randomInt(2, 9);
+    const remainder = randomInt(1, divisor - 1);
+    const total = divisor * quotient + remainder;
+    const answer = template.method === '进一法' ? quotient + 1 : quotient;
+
+    return {
+        question: fillTemplate(template.template, {total, divisor}),
+        num1: total,
+        num2: divisor,
+        answer,
+        answer_mode: 'integer',
+        answer_display: String(answer),
+        type: '有余数除法应用题',
+        tags: [
+            '应用题',
+            '模板题',
+            '有余数除法',
+            template.method,
+            template.scene_tag,
+            template.context_tag,
+            `模板:${template.template_name}`,
+            ...scopeTags
+        ].join(',')
+    };
+}
+
+function buildMixedTemplateProblem(template, scopeTags) {
+    const pattern = template.pattern;
+    let question = '';
+    let num1 = 0;
+    let num2 = 0;
+    let answer = 0;
+    let orderTag = '';
+
+    if (pattern === 'multiply_then_add') {
+        const groups = randomInt(2, 8);
+        const each = randomInt(2, 9);
+        const extra = randomInt(1, 18);
+        answer = groups * each + extra;
+        num1 = groups;
+        num2 = each;
+        question = fillTemplate(template.template, {groups, each, extra});
+        orderTag = '先乘后加';
+    } else if (pattern === 'add_then_multiply') {
+        const start = randomInt(8, 40);
+        const added = randomInt(4, 30);
+        const times = randomInt(2, 4);
+        answer = (start + added) * times;
+        num1 = start;
+        num2 = added;
+        question = fillTemplate(template.template, {start, added, times});
+        orderTag = '先加后乘';
+    } else if (pattern === 'multiply_then_subtract') {
+        const groups = randomInt(2, 9);
+        const each = randomInt(3, 9);
+        const total = groups * each;
+        const removed = randomInt(1, total - 1);
+        answer = total - removed;
+        num1 = groups;
+        num2 = each;
+        question = fillTemplate(template.template, {groups, each, removed});
+        orderTag = '先乘后减';
+    } else if (pattern === 'subtract_then_multiply') {
+        const start = randomInt(30, 90);
+        const removed = randomInt(4, start - 6);
+        const times = randomInt(2, 4);
+        answer = (start - removed) * times;
+        num1 = start;
+        num2 = removed;
+        question = fillTemplate(template.template, {start, removed, times});
+        orderTag = '先减后乘';
+    } else if (pattern === 'divide_then_add') {
+        const divisor = randomInt(2, 9);
+        const quotient = randomInt(3, 12);
+        const total = divisor * quotient;
+        const extra = randomInt(1, 20);
+        answer = quotient + extra;
+        num1 = total;
+        num2 = divisor;
+        question = fillTemplate(template.template, {total, divisor, extra});
+        orderTag = '先除后加';
+    } else if (pattern === 'add_then_divide') {
+        const divisor = randomInt(2, 9);
+        const quotient = randomInt(3, 12);
+        const total = divisor * quotient;
+        const start = randomInt(1, total - 1);
+        const added = total - start;
+        answer = quotient;
+        num1 = start;
+        num2 = added;
+        question = fillTemplate(template.template, {start, added, divisor});
+        orderTag = '先加后除';
+    } else if (pattern === 'divide_then_subtract') {
+        const divisor = randomInt(2, 9);
+        const quotient = randomInt(4, 14);
+        const total = divisor * quotient;
+        const removed_each = randomInt(1, quotient - 1);
+        answer = quotient - removed_each;
+        num1 = total;
+        num2 = divisor;
+        question = fillTemplate(template.template, {total, divisor, removed_each});
+        orderTag = '先除后减';
+    } else if (pattern === 'subtract_then_divide') {
+        const divisor = randomInt(2, 9);
+        const quotient = randomInt(2, 12);
+        const remaining = divisor * quotient;
+        const removed = randomInt(3, 25);
+        const start = remaining + removed;
+        answer = quotient;
+        num1 = start;
+        num2 = removed;
+        question = fillTemplate(template.template, {start, removed, divisor});
+        orderTag = '先减后除';
+    } else {
+        return null;
+    }
+
+    return {
+        question,
+        num1,
+        num2,
+        answer,
+        answer_mode: 'integer',
+        answer_display: String(answer),
+        type: '两步混合运算应用题',
+        tags: [
+            '应用题',
+            '模板题',
+            '两步混合',
+            orderTag,
+            template.scene_tag,
+            template.context_tag,
+            buildMixedResultTag(answer),
+            `模板:${template.template_name}`,
+            ...scopeTags
+        ].join(',')
+    };
+}
+
+function generateTemplateProblems(payload) {
+    const templates = payload.templates || [];
+    const count = parseInt(payload.count || 10, 10);
+    const scopeTags = payload.scope_tags || [];
+    const generated = [];
+    const seenQuestions = new Set();
+    let attempts = 0;
+    const maxAttempts = Math.max(count * 40, 200);
+
+    while (generated.length < count && attempts < maxAttempts) {
+        attempts++;
+        const template = templates[randomInt(0, templates.length - 1)];
+        let problem = null;
+
+        if (template.method) {
+            problem = buildDivisionTemplateProblem(template, scopeTags);
+        } else {
+            problem = buildMixedTemplateProblem(template, scopeTags);
+        }
+
+        if (!problem || seenQuestions.has(problem.question)) {
+            continue;
+        }
+
+        seenQuestions.add(problem.question);
+        problem.id = `tmp_${Date.now()}_${generated.length}_${randomInt(1000, 9999)}`;
+        problem.generated_locally = true;
+        generated.push(problem);
+    }
+
+    return generated;
 }
 
 function buildProblemsUrl() {
@@ -384,7 +590,11 @@ function startPractice() {
                 return;
             }
 
-            problems = data.problems;
+            problems = data.template_mode ? generateTemplateProblems(data) : (data.problems || []);
+            if (!problems.length) {
+                alert('没有找到符合条件的题目，请调整筛选条件。');
+                return;
+            }
             currentIndex = 0;
             correctCount = 0;
             wrongCount = 0;
@@ -406,13 +616,19 @@ function exportPdf() {
                 return;
             }
 
+            const exportProblems = data.template_mode ? generateTemplateProblems(data) : (data.problems || []);
+            if (!exportProblems.length) {
+                alert('没有找到符合条件的题目，请调整筛选条件。');
+                return;
+            }
+
             const printWindow = window.open('', '_blank');
             if (!printWindow) {
                 alert('请允许弹出窗口后再导出 PDF');
                 return;
             }
 
-            const hasWordProblems = data.problems.some((problem) => isWordProblem(problem));
+            const hasWordProblems = exportProblems.some((problem) => isWordProblem(problem));
             const layoutClass = hasWordProblems ? 'list' : 'grid';
 
             let html = `
@@ -499,7 +715,7 @@ function exportPdf() {
                 <div class="${layoutClass}">
             `;
 
-            data.problems.forEach((problem, index) => {
+            exportProblems.forEach((problem, index) => {
                 const printableQuestion = hasWordProblems
                     ? problem.question
                     : problem.question.replace(/[?？]/g, '___');
@@ -579,7 +795,7 @@ function submitAnswer() {
         wrongCount++;
     }
 
-    persistAnswerRecord(problem.id, payload);
+    persistAnswerRecord(problem, payload);
 
     setTimeout(() => {
         currentIndex++;

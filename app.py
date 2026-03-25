@@ -20,6 +20,7 @@ from problem_catalog import (
     find_catalog_entry,
     format_answer,
     generate_template_problems,
+    get_filtered_templates,
     get_scope_from_tags,
     get_catalog_for_ui,
     normalize_tag_groups,
@@ -233,6 +234,43 @@ def get_db():
     return db
 
 
+def normalize_generated_problem_payload(problem_payload):
+    if not isinstance(problem_payload, dict):
+        raise ValueError("参数错误")
+
+    required_fields = ["question", "num1", "num2", "answer", "type", "tags"]
+    for field in required_fields:
+        if field not in problem_payload:
+            raise ValueError("参数错误")
+
+    try:
+        num1 = int(problem_payload["num1"])
+        num2 = int(problem_payload["num2"])
+        answer = int(problem_payload["answer"])
+    except (TypeError, ValueError):
+        raise ValueError("参数错误") from None
+
+    question = str(problem_payload["question"]).strip()
+    problem_type = str(problem_payload["type"]).strip()
+    tags = problem_payload["tags"]
+    if isinstance(tags, list):
+        tags = ",".join([str(tag).strip() for tag in tags if str(tag).strip()])
+    else:
+        tags = str(tags).strip()
+
+    if not question or not problem_type or not tags:
+        raise ValueError("参数错误")
+
+    return {
+        "question": question,
+        "num1": num1,
+        "num2": num2,
+        "answer": answer,
+        "type": problem_type,
+        "tags": tags,
+    }
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -396,9 +434,21 @@ def get_problems():
     try:
         database = get_db()
         if catalog_entry and is_template_project(catalog_entry):
-            generated_problems = generate_template_problems(catalog_entry, count, tags, problem_type or "")
-            problems = database.insert_problems_and_return(generated_problems)
-            scoped_count = -1
+            templates = get_filtered_templates(catalog_entry, tags, problem_type or "")
+            if not templates:
+                problems = []
+                scoped_count = -1
+            else:
+                return jsonify(
+                    {
+                        "success": True,
+                        "template_mode": True,
+                        "count": count,
+                        "answer_mode": catalog_entry.get("answer_mode", "integer"),
+                        "scope_tags": get_scope_tags_from_selection(selection),
+                        "templates": templates,
+                    }
+                )
         else:
             scope_tags = get_scope_tags_from_selection(selection)
             if tags:
@@ -485,9 +535,10 @@ def submit_answer():
 
     data = request.get_json() or {}
     problem_id = data.get("problem_id")
+    generated_problem = data.get("problem")
     user_answer = data.get("user_answer")
 
-    if problem_id is None or user_answer is None:
+    if user_answer is None:
         return jsonify({"success": False, "message": "参数错误"})
 
     try:
@@ -497,8 +548,25 @@ def submit_answer():
 
     try:
         database = get_db()
-        is_correct = database.record_answer(session["user_id"], problem_id, user_answer)
-        problem = database.get_problem_by_id(problem_id)
+        resolved_problem_id = None
+
+        if problem_id is not None:
+            try:
+                resolved_problem_id = int(problem_id)
+            except (TypeError, ValueError):
+                resolved_problem_id = None
+
+        if resolved_problem_id is None:
+            if not generated_problem:
+                return jsonify({"success": False, "message": "参数错误"})
+            normalized_problem = normalize_generated_problem_payload(generated_problem)
+            inserted = database.insert_problems_and_return([normalized_problem])
+            if not inserted:
+                raise DatabaseWriteError("生成题目落库失败")
+            resolved_problem_id = inserted[0]["id"]
+
+        is_correct = database.record_answer(session["user_id"], resolved_problem_id, user_answer)
+        problem = database.get_problem_by_id(resolved_problem_id)
     except AppConfigError as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
     except (DatabaseSchemaError, DatabaseWriteError) as exc:

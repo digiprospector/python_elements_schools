@@ -920,6 +920,62 @@ def get_project_templates(entry):
     return list(entry.get("templates") or [])
 
 
+MIXED_PATTERN_ORDER_TAG = {
+    "multiply_then_add": "先乘后加",
+    "add_then_multiply": "先加后乘",
+    "multiply_then_subtract": "先乘后减",
+    "subtract_then_multiply": "先减后乘",
+    "divide_then_add": "先除后加",
+    "add_then_divide": "先加后除",
+    "divide_then_subtract": "先除后减",
+    "subtract_then_divide": "先减后除",
+    "add_then_subtract": "先加后减",
+    "subtract_then_add": "先减后加",
+}
+
+
+def _build_template_match_problem(template):
+    if "method" in template:
+        tags = [
+            "应用题",
+            "模板题",
+            "有余数除法",
+            template.get("method", ""),
+            template.get("scene_tag", ""),
+            template.get("context_tag", ""),
+        ]
+        return {"type": WORD_PROBLEM_DIVISION_TYPE, "tags": ",".join([tag for tag in tags if tag])}
+
+    order_tag = MIXED_PATTERN_ORDER_TAG.get(template.get("pattern"), "")
+    tags = [
+        "应用题",
+        "模板题",
+        "两步混合",
+        order_tag,
+        template.get("scene_tag", ""),
+        template.get("context_tag", ""),
+    ]
+    return {"type": WORD_PROBLEM_MIXED_TYPE, "tags": ",".join([tag for tag in tags if tag])}
+
+
+def get_filtered_templates(entry, selected_tags=None, type_value=""):
+    selected_tags = list(selected_tags or [])
+    templates = get_project_templates(entry)
+    if not templates:
+        return []
+
+    selected_groups = get_selected_tag_groups(entry, selected_tags, type_value)
+    if not selected_groups:
+        return templates
+
+    filtered = []
+    for template in templates:
+        match_problem = _build_template_match_problem(template)
+        if problem_matches_selected_groups(match_problem, selected_groups):
+            filtered.append(template)
+    return filtered
+
+
 def get_selected_tag_groups(entry, selected_tags, type_value=""):
     selected_set = set(selected_tags or [])
     practice_config = entry.get("practice_config") or {}
