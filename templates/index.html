@@ -5,6 +5,46 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数学题库练习系统</title>
     <link rel="stylesheet" href="/static/css/style.css">
+    <style>
+        .project-checkbox-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+            gap: 12px;
+            margin-top: 10px;
+            padding: 15px;
+            background: #f9f9f9;
+            border: 1px solid #eee;
+            border-radius: 8px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .project-checkbox-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            padding: 6px 8px;
+            border-radius: 4px;
+            transition: background 0.2s;
+        }
+        .project-checkbox-item:hover {
+            background: #f0f0f0;
+        }
+        .project-checkbox-item input {
+            cursor: pointer;
+            width: 18px;
+            height: 18px;
+        }
+        .selection-grid-new {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .level-group {
+            border-bottom: 1px solid #eee;
+            padding-bottom: 15px;
+        }
+    </style>
 </head>
 <body>
     <div class="container">
@@ -28,18 +68,20 @@
             <h2>选择学习内容</h2>
             <p class="hint" style="margin-bottom: 20px;">登录后先选择科目、年级和项目。</p>
 
-            <div class="selection-grid">
-                <div class="form-group">
-                    <label for="subject-select">第一层：科目</label>
-                    <select id="subject-select" onchange="handleSubjectChange()"></select>
+            <div class="selection-grid-new">
+                <div class="level-group">
+                    <div class="form-group">
+                        <label for="subject-select">第一层：科目</label>
+                        <select id="subject-select" onchange="handleSubjectChange()"></select>
+                    </div>
+                    <div class="form-group">
+                        <label for="grade-select">第二层：年级</label>
+                        <select id="grade-select" onchange="handleGradeChange()"></select>
+                    </div>
                 </div>
                 <div class="form-group">
-                    <label for="grade-select">第二层：年级</label>
-                    <select id="grade-select" onchange="handleGradeChange()"></select>
-                </div>
-                <div class="form-group">
-                    <label for="project-select">第三层：项目</label>
-                    <select id="project-select"></select>
+                    <label>第三层：项目 (可多选)</label>
+                    <div id="project-checkboxes" class="project-checkbox-grid"></div>
                 </div>
             </div>
 
@@ -57,7 +99,7 @@
             <div class="selection-summary">
                 <div class="selection-pill">科目：<strong id="summary-subject"></strong></div>
                 <div class="selection-pill">年级：<strong id="summary-grade"></strong></div>
-                <div class="selection-pill">项目：<strong id="summary-project"></strong></div>
+                <div class="selection-pill">项目：<strong id="summary-projects"></strong></div>
             </div>
 
             <div class="menu">
@@ -85,6 +127,24 @@
                 option.textContent = optionValue;
                 option.selected = optionValue === selectedValue;
                 select.appendChild(option);
+            });
+        }
+
+        function fillCheckboxes(containerId, options, selectedValues = []) {
+            const container = document.getElementById(containerId);
+            container.innerHTML = '';
+
+            options.forEach(optionValue => {
+                const label = document.createElement('label');
+                label.className = 'project-checkbox-item';
+                
+                const isSelected = selectedValues.includes(optionValue);
+                
+                label.innerHTML = `
+                    <input type="checkbox" value="${optionValue}" ${isSelected ? 'checked' : ''}>
+                    <span>${optionValue}</span>
+                `;
+                container.appendChild(label);
             });
         }
 
@@ -116,8 +176,9 @@
                 subject: selectedSubject,
                 grade: selectedGrade
             }), 'project');
-            const selectedProject = selection.project || projectOptions[0] || '';
-            fillSelect('project-select', projectOptions, selectedProject);
+            
+            const selectedProjects = selection.projects || (selection.project ? [selection.project] : []);
+            fillCheckboxes('project-checkboxes', projectOptions, selectedProjects);
         }
 
         function handleSubjectChange() {
@@ -135,7 +196,7 @@
                 subject: selectedSubject,
                 grade: selectedGrade
             }), 'project');
-            fillSelect('project-select', projectOptions, projectOptions[0] || '');
+            fillCheckboxes('project-checkboxes', projectOptions, []);
         }
 
         function showLogin() {
@@ -159,7 +220,9 @@
             document.getElementById('menu-user').textContent = username;
             document.getElementById('summary-subject').textContent = selection.subject;
             document.getElementById('summary-grade').textContent = selection.grade;
-            document.getElementById('summary-project').textContent = selection.project;
+            
+            const projects = selection.projects || [selection.project];
+            document.getElementById('summary-projects').textContent = projects.join(', ');
         }
 
         function loadSessionState() {
@@ -172,7 +235,8 @@
                     }
 
                     const selection = data.selection || {};
-                    const hasSelection = selection.subject && selection.grade && selection.project;
+                    const projects = selection.projects || (selection.project ? [selection.project] : []);
+                    const hasSelection = selection.subject && selection.grade && projects.length > 0;
 
                     if (hasSelection) {
                         showMenu(data.username, selection);
@@ -207,12 +271,19 @@
         function saveLearningPath() {
             const subject = document.getElementById('subject-select').value;
             const grade = document.getElementById('grade-select').value;
-            const project = document.getElementById('project-select').value;
+            
+            const checkboxes = document.querySelectorAll('#project-checkboxes input[type="checkbox"]:checked');
+            const projects = Array.from(checkboxes).map(cb => cb.value);
+
+            if (projects.length === 0) {
+                alert('请至少选择一个项目');
+                return;
+            }
 
             fetch('/api/set_learning_path', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({subject, grade, project})
+                body: JSON.stringify({subject, grade, projects})
             })
             .then(res => res.json())
             .then(data => {

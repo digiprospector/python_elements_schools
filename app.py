@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 Math practice system Flask app.
@@ -28,7 +28,6 @@ from problem_catalog import (
     is_template_project,
 )
 
-
 app = Flask(__name__)
 
 
@@ -38,7 +37,32 @@ class AppConfigError(RuntimeError):
 
 is_vercel_runtime = os.environ.get("VERCEL_ENV") in {"preview", "production"} or os.environ.get("VERCEL") == "1"
 
-app.secret_key = os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(16)
+
+def _get_stable_secret_key():
+    """Return a stable secret key for local development.
+
+    When FLASK_SECRET_KEY is not set, generate a random key once and persist it
+    to a local file so that Flask sessions survive server restarts (including
+    debug auto-reload).
+    """
+    env_key = os.environ.get("FLASK_SECRET_KEY")
+    if env_key:
+        return env_key
+
+    key_file = os.path.join(os.path.dirname(__file__), ".flask_secret_key")
+    if os.path.exists(key_file):
+        with open(key_file, "r") as f:
+            stored = f.read().strip()
+            if stored:
+                return stored
+
+    new_key = secrets.token_hex(32)
+    with open(key_file, "w") as f:
+        f.write(new_key)
+    return new_key
+
+
+app.secret_key = _get_stable_secret_key()
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
@@ -83,12 +107,22 @@ def ensure_problem_banks_seeded(db):
 def get_current_selection():
     subject = session.get("subject", "")
     grade = session.get("grade", "")
-    project = session.get("project", "")
-    if not subject or not grade or not project:
+    projects = session.get("projects", [])
+    if not projects and session.get("project"):
+        projects = [session.get("project")]
+
+    if not subject or not grade or not projects:
         return None
-    if not find_catalog_entry(subject, grade, project):
+
+    valid_projects = []
+    for project in projects:
+        if find_catalog_entry(subject, grade, project):
+            valid_projects.append(project)
+
+    if not valid_projects:
         return None
-    return {"subject": subject, "grade": grade, "project": project}
+
+    return {"subject": subject, "grade": grade, "projects": valid_projects}
 
 
 def get_scope_tags_from_selection(selection):
@@ -96,7 +130,7 @@ def get_scope_tags_from_selection(selection):
 
 
 def build_practice_settings_scope_key(selection):
-    return "::".join([selection["subject"], selection["grade"], selection["project"]])
+    return "::".join([selection["subject"], selection["grade"], "++".join(selection["projects"])])
 
 
 def get_allowed_practice_tags(catalog_entry):
@@ -125,7 +159,7 @@ def normalize_practice_settings(selection, settings):
     except (TypeError, ValueError):
         raise ValueError("题目数量无效") from None
 
-    if count < 1 or count > 50:
+    if count < 1 or count > 500:
         raise ValueError("题目数量超出允许范围")
 
     raw_type_value = settings.get("type", "")
@@ -339,7 +373,7 @@ def session_state():
             "selection": {
                 "subject": session.get("subject", ""),
                 "grade": session.get("grade", ""),
-                "project": session.get("project", ""),
+                "projects": session.get("projects", [session.get("project")] if session.get("project") else []),
             },
             "catalog": get_catalog_for_ui(),
             "practice_settings": practice_settings,
@@ -355,14 +389,30 @@ def set_learning_path():
     data = request.get_json() or {}
     subject = data.get("subject", "").strip()
     grade = data.get("grade", "").strip()
-    project = data.get("project", "").strip()
+    projects = data.get("projects", [])
 
-    if not find_catalog_entry(subject, grade, project):
+    if not isinstance(projects, list) or not projects:
+        # Fallback to single project for backward compatibility
+        project = data.get("project", "").strip()
+        if project:
+            projects = [project]
+
+    if not projects:
+        return jsonify({"success": False, "message": "请至少选择一个项目"})
+
+    valid_projects = []
+    for project_name in projects:
+        if find_catalog_entry(subject, grade, project_name):
+            valid_projects.append(project_name)
+
+    if not valid_projects:
         return jsonify({"success": False, "message": "学习路径选择无效"})
 
     session["subject"] = subject
     session["grade"] = grade
-    session["project"] = project
+    session["projects"] = valid_projects
+    # For backward comp with index.html if still using single project key
+    session["project"] = valid_projects[0]
 
     return jsonify(
         {
@@ -370,7 +420,7 @@ def set_learning_path():
             "selection": {
                 "subject": subject,
                 "grade": grade,
-                "project": project,
+                "projects": valid_projects,
             },
         }
     )
@@ -388,7 +438,14 @@ def save_practice_settings():
     data = request.get_json() or {}
 
     try:
-        normalized_settings = normalize_practice_settings(selection, data)
+        # Note: This logic assumes single project for settings for now
+        # We use the first project in the list for settings key
+        single_selection = {
+            "subject": selection["subject"],
+            "grade": selection["grade"],
+            "project": selection["projects"][0]
+        }
+        normalized_settings = normalize_practice_settings(single_selection, data)
         database = get_db()
         database.save_user_practice_settings(
             session["user_id"],
@@ -414,67 +471,150 @@ def get_problems():
     if not selection:
         return jsonify({"success": False, "message": "请先选择科目、年级和项目"}), 400
 
-    count = request.args.get("count", 10, type=int)
+    total_count = request.args.get("count", 10, type=int)
     problem_type = request.args.get("type", None)
     tags = request.args.getlist("tags[]")
+    
+    # Per-project settings (JSON string encoded in URL)
+    # Format: {"Project Name": {"type": "Type", "tags": ["Tag1", "Tag2"]}, ...}
+    project_settings_raw = request.args.get("project_settings", None)
+    project_settings = {}
+    if project_settings_raw:
+        import json
+        try:
+            project_settings = json.loads(project_settings_raw)
+        except (ValueError, TypeError):
+            pass
 
-    try:
-        normalized_request = normalize_practice_settings(
-            selection,
-            {"count": count, "type": problem_type, "tags": tags},
-        )
-    except ValueError as exc:
-        return jsonify({"success": False, "message": str(exc)}), 400
+    is_combined = len(selection["projects"]) > 1
+    
+    # Combined mode logic: pick problems from each project
+    all_combined_problems = []
+    database = get_db()
+    
+    # DEBUG LOGGING FOR COUNT ISSUES
+    with open("exports_debug.log", "a", encoding="utf-8") as f:
+        import datetime
+        timestamp = datetime.datetime.now().isoformat()
+        f.write(f"\n[{timestamp}] Request count: {total_count}, combined: {is_combined}, projects: {selection['projects']}\n")
 
-    count = normalized_request["count"]
-    problem_type = normalized_request["type"] or None
-    tags = normalized_request["tags"]
-    catalog_entry = find_catalog_entry(selection["subject"], selection["grade"], selection["project"])
-
-    try:
-        database = get_db()
-        if catalog_entry and is_template_project(catalog_entry):
-            templates = get_filtered_templates(catalog_entry, tags, problem_type or "")
-            if not templates:
-                problems = []
-                scoped_count = -1
-            else:
-                return jsonify(
-                    {
-                        "success": True,
-                        "template_mode": True,
-                        "count": count,
-                        "answer_mode": catalog_entry.get("answer_mode", "integer"),
-                        "scope_tags": get_scope_tags_from_selection(selection),
-                        "templates": templates,
-                    }
-                )
+    
+    # Calculate specific counts if provided
+    project_counts = {}
+    if is_combined:
+        group_sum = 0
+        has_custom_counts = False
+        temp_project_counts = {}
+        for p in selection["projects"]:
+            if p in project_settings and "count" in project_settings[p]:
+                p_count = int(project_settings[p]["count"])
+                temp_project_counts[p] = p_count
+                group_sum += p_count
+                has_custom_counts = True
+        
+        if has_custom_counts and group_sum > 0:
+            # Scale each project count by the multiplier (for multiple groups)
+            multiplier = max(1, total_count // group_sum)
+            for p, p_count in temp_project_counts.items():
+                project_counts[p] = p_count * multiplier
+            
+            # Ensure the sum matches total_count exactly by distributing any remainder
+            current_sum = sum(project_counts.values())
+            if current_sum < total_count:
+                # Add remainder to the first project
+                first_p = selection["projects"][0]
+                project_counts[first_p] += (total_count - current_sum)
+            
+            # Update total_count for logging
+            total_count = sum(project_counts.values())
         else:
-            scope_tags = get_scope_tags_from_selection(selection)
-            if tags:
-                candidate_problems = database.get_all_problems_by_filters(problem_type, scope_tags)
-                selected_groups = get_selected_tag_groups(catalog_entry, tags, problem_type or "")
-                filtered_problems = filter_problems_by_selected_groups(candidate_problems, selected_groups)
-                random.SystemRandom().shuffle(filtered_problems)
-                problems = filtered_problems[:count]
-                scoped_count = len(candidate_problems)
-            else:
-                problems = database.get_problems_by_filters(count, problem_type, scope_tags)
-                if not problems:
-                    scoped_count = database.get_problem_count(required_tags=scope_tags)
+            # Default logic: divide equally
+            base_count = total_count // len(selection["projects"])
+            remainder = total_count % len(selection["projects"])
+            for i, p in enumerate(selection["projects"]):
+                project_counts[p] = base_count + (1 if i < remainder else 0)
+    else:
+        project_counts[selection["projects"][0]] = total_count
+
+
+    try:
+        for project_name in selection["projects"]:
+            current_count = project_counts.get(project_name, 0)
+            if current_count <= 0:
+                continue
+                
+            catalog_entry = find_catalog_entry(selection["subject"], selection["grade"], project_name)
+            if not catalog_entry:
+                continue
+
+            # Check for per-project settings override
+            current_tags = tags
+            current_type = problem_type
+            if project_name in project_settings:
+                current_type = project_settings[project_name].get("type", problem_type)
+                current_tags = project_settings[project_name].get("tags", tags)
+
+            # In combined mode, we apply specific project tags if provided, otherwise random
+            if is_combined:
+                if is_template_project(catalog_entry):
+                    proj_problems = generate_template_problems(catalog_entry, current_count, current_tags, current_type or "")
                 else:
-                    scoped_count = -1
+                    scope_tags = build_scope_tags(selection["subject"], selection["grade"], project_name)
+                    if current_tags:
+                        candidate_problems = database.get_all_problems_by_filters(current_type, scope_tags)
+                        selected_groups = get_selected_tag_groups(catalog_entry, current_tags, current_type or "")
+                        filtered_problems = filter_problems_by_selected_groups(candidate_problems, selected_groups)
+                        random.SystemRandom().shuffle(filtered_problems)
+                        proj_problems = filtered_problems[:current_count]
+                    else:
+                        proj_problems = database.get_problems_by_filters(current_count, current_type, scope_tags)
+            else:
+                # Single project selection - use full filtering logic
+                try:
+                    # Normalized request needs a single project name for tag validation
+                    prog_selection = {"subject": selection["subject"], "grade": selection["grade"], "project": project_name}
+                    normalized_request = normalize_practice_settings(
+                        prog_selection,
+                        {"count": current_count, "type": problem_type, "tags": tags},
+                    )
+                    current_count = normalized_request["count"]
+                    problem_type = normalized_request["type"] or None
+                    tags = normalized_request["tags"]
+                except ValueError as exc:
+                    return jsonify({"success": False, "message": str(exc)}), 400
+
+                if is_template_project(catalog_entry):
+                    proj_problems = generate_template_problems(catalog_entry, current_count, tags, problem_type or "")
+                else:
+                    scope_tags = build_scope_tags(selection["subject"], selection["grade"], project_name)
+                    if tags:
+                        candidate_problems = database.get_all_problems_by_filters(problem_type, scope_tags)
+                        selected_groups = get_selected_tag_groups(catalog_entry, tags, problem_type or "")
+                        filtered_problems = filter_problems_by_selected_groups(candidate_problems, selected_groups)
+                        random.SystemRandom().shuffle(filtered_problems)
+                        proj_problems = filtered_problems[:current_count]
+                    else:
+                        proj_problems = database.get_problems_by_filters(current_count, problem_type, scope_tags)
+
+            all_combined_problems.extend(proj_problems)
+            with open("exports_debug.log", "a", encoding="utf-8") as f:
+                f.write(f"  Project: {project_name}, Requested: {current_count}, Collected: {len(proj_problems)}\n")
+
+        if not all_combined_problems:
+            return jsonify({"success": False, "message": "没有找到符合条件的题目，请调整选择。"}), 400
+
+        # Shuffle again to interleave projects
+        random.SystemRandom().shuffle(all_combined_problems)
+        
+        return jsonify({
+            "success": True, 
+            "problems": [serialize_problem(p) for p in all_combined_problems]
+        })
+
     except AppConfigError as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
     except (DatabaseSchemaError, DatabaseWriteError) as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
-
-    if not problems:
-        if scoped_count == 0:
-            return jsonify({"success": False, "message": "当前项目题库为空，自动初始化没有成功。"}), 500
-        return jsonify({"success": False, "message": "没有找到符合条件的题目，请调整筛选条件。"}), 400
-
-    return jsonify({"success": True, "problems": [serialize_problem(problem) for problem in problems]})
 
 
 @app.route("/api/debug_problems", methods=["GET"])

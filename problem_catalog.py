@@ -161,15 +161,13 @@ def analyze_division_with_remainder(dividend, divisor, quotient, remainder):
     return tags
 
 
-def generate_add_sub_problem_bank(subject, grade, project):
+def generate_addition_bank(subject, grade, project):
     scope_tags = build_scope_tags(subject, grade, project)
-    addition_numbers = list(range(1, 100))
-    subtraction_num1_numbers = list(range(1, 199))
-    subtraction_num2_numbers = list(range(1, 100))
+    numbers = list(range(1, 100))
     problems = []
 
-    for num1 in addition_numbers:
-        for num2 in addition_numbers:
+    for num1 in numbers:
+        for num2 in numbers:
             answer = num1 + num2
             tags = analyze_addition(num1, num2, answer) + scope_tags
             problems.append(
@@ -182,9 +180,17 @@ def generate_add_sub_problem_bank(subject, grade, project):
                     "tags": ",".join(tags),
                 }
             )
+    return problems
 
-    for num1 in subtraction_num1_numbers:
-        for num2 in subtraction_num2_numbers:
+
+def generate_subtraction_bank(subject, grade, project):
+    scope_tags = build_scope_tags(subject, grade, project)
+    num1_numbers = list(range(1, 199))
+    num2_numbers = list(range(1, 100))
+    problems = []
+
+    for num1 in num1_numbers:
+        for num2 in num2_numbers:
             if num1 < num2:
                 continue
 
@@ -200,7 +206,6 @@ def generate_add_sub_problem_bank(subject, grade, project):
                     "tags": ",".join(tags),
                 }
             )
-
     return problems
 
 
@@ -226,6 +231,37 @@ def generate_division_with_remainder_bank(subject, grade, project):
                         "tags": ",".join(tags),
                     }
                 )
+
+    return problems
+
+
+def generate_division_2d_1d_bank(subject, grade, project):
+    scope_tags = build_scope_tags(subject, grade, project)
+    problems = []
+
+    # Dividend (D) is 2-digit (10-99), Divisor (d) is 1-digit (2-9)
+    # Refinement: Quotient (Q) must be a single digit (1-9)
+    for dividend in range(10, 100):
+        for divisor in range(2, 10):
+            if dividend % divisor == 0:
+                quotient = dividend // divisor
+                if 1 <= quotient <= 9:
+                    tags = [
+                        "除法",
+                        "被除数是两位数",
+                        f"除数是{divisor}",
+                        f"商是{quotient}",
+                    ] + scope_tags
+                    problems.append(
+                        {
+                            "question": f"{dividend} ÷ {divisor} = ?",
+                            "num1": dividend,
+                            "num2": divisor,
+                            "answer": encode_answer("integer", quotient),
+                            "type": "除法",
+                            "tags": ",".join(tags),
+                        }
+                    )
 
     return problems
 
@@ -1065,7 +1101,7 @@ def generate_template_problems(entry, count, selected_tags=None, type_value="", 
     problems = []
     seen_questions = set()
     attempts = 0
-    max_attempts = max(count * 40, 200)
+    max_attempts = max(count * 100, 1000)
 
     while len(problems) < count:
         attempts += 1
@@ -1092,12 +1128,11 @@ def generate_template_problems(entry, count, selected_tags=None, type_value="", 
     return problems
 
 
-ADD_SUB_PRACTICE_CONFIG = {
+ADDITION_PRACTICE_CONFIG = {
     "answer_mode": "integer",
     "type_options": [
         {"value": "", "label": "全部"},
         {"value": "加法", "label": "加法"},
-        {"value": "减法", "label": "减法"},
     ],
     "tag_groups": [
         {
@@ -1141,14 +1176,18 @@ ADD_SUB_PRACTICE_CONFIG = {
                         "结果是两位数",
                     ],
                 },
-                {
-                    "id": "addition_result_range",
-                    "title": "结果范围",
-                    "match": "any",
-                    "options": [],
-                },
             ],
         },
+    ],
+}
+
+SUBTRACTION_PRACTICE_CONFIG = {
+    "answer_mode": "integer",
+    "type_options": [
+        {"value": "", "label": "全部"},
+        {"value": "减法", "label": "减法"},
+    ],
+    "tag_groups": [
         {
             "id": "subtraction",
             "title": "减法选项",
@@ -1212,6 +1251,16 @@ DIVISION_WITH_REMAINDER_PRACTICE_CONFIG = {
             ],
         }
     ],
+}
+
+
+DIVISION_2D_1D_PRACTICE_CONFIG = {
+    "answer_mode": "integer",
+    "type_options": [
+        {"value": "", "label": "全部"},
+        {"value": "除法", "label": "除法"},
+    ],
+    "tag_groups": [],
 }
 
 
@@ -1328,11 +1377,29 @@ PROJECT_CATALOG = [
     {
         "subject": "数学",
         "grade": "小二下",
-        "project": "一位数和两位数加减法",
-        "expected_count": 24552,
+        "project": "一位数和两位数加法",
+        "expected_count": 9801,
         "answer_mode": "integer",
-        "practice_config": ADD_SUB_PRACTICE_CONFIG,
-        "generator": generate_add_sub_problem_bank,
+        "practice_config": ADDITION_PRACTICE_CONFIG,
+        "generator": generate_addition_bank,
+    },
+    {
+        "subject": "数学",
+        "grade": "小二下",
+        "project": "一位数和两位数减法",
+        "expected_count": 14751,
+        "answer_mode": "integer",
+        "practice_config": SUBTRACTION_PRACTICE_CONFIG,
+        "generator": generate_subtraction_bank,
+    },
+    {
+        "subject": "数学",
+        "grade": "小二下",
+        "project": "除法：两位数除以一位数（整除）",
+        "expected_count": 58,
+        "answer_mode": "integer",
+        "practice_config": DIVISION_2D_1D_PRACTICE_CONFIG,
+        "generator": generate_division_2d_1d_bank,
     },
     {
         "subject": "数学",

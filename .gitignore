@@ -211,6 +211,8 @@ __marimo__/
 # Supabase config (contains secrets)
 config.py
 
+# Flask session secret key (auto-generated for local dev)
+.flask_secret_key
 # 临时生成的题库文件（保留完整版）
 math_problems.json
 math_problems.txt
