@@ -438,28 +438,30 @@ def save_practice_settings():
     data = request.get_json() or {}
 
     try:
-        # Note: This logic assumes single project for settings for now
-        # We use the first project in the list for settings key
-        single_selection = {
-            "subject": selection["subject"],
-            "grade": selection["grade"],
-            "project": selection["projects"][0]
-        }
-        normalized_settings = normalize_practice_settings(single_selection, data)
         database = get_db()
+        # If frontend sends explicit project settings map, we save it directly
+        if "project_settings" in data:
+            final_settings = data["project_settings"]
+        else:
+            # Single project or legacy mode
+            single_selection = {
+                "subject": selection["subject"],
+                "grade": selection["grade"],
+                "project": selection["projects"][0]
+            }
+            final_settings = normalize_practice_settings(single_selection, data)
+
         database.save_user_practice_settings(
             session["user_id"],
             build_practice_settings_scope_key(selection),
-            normalized_settings,
+            final_settings,
         )
     except ValueError as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
-    except AppConfigError as exc:
-        return jsonify({"success": False, "message": str(exc)}), 500
-    except (DatabaseSchemaError, DatabaseWriteError) as exc:
+    except (AppConfigError, DatabaseSchemaError, DatabaseWriteError) as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
 
-    return jsonify({"success": True, "practice_settings": normalized_settings})
+    return jsonify({"success": True, "practice_settings": final_settings})
 
 
 @app.route("/api/get_problems", methods=["GET"])

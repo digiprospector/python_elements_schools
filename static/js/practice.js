@@ -41,8 +41,20 @@ function setSavedPracticeSettings(settings) {
 function getCurrentPracticeSettingsPayload() {
     const countInput = document.getElementById('problem-count');
     const typeSelect = document.getElementById('problem-type');
+    const groupsInput = document.getElementById('print-groups');
     if (!countInput || !typeSelect) {
         return null;
+    }
+
+    const projects = currentPracticeSelection ? (currentPracticeSelection.projects || []) : [];
+    const groups = groupsInput ? parseInt(groupsInput.value, 10) : 1;
+
+    if (projects.length > 1) {
+        // Multi-project mode: return the whole map
+        return {
+            project_settings: projectSettingsMap,
+            groups: groups
+        };
     }
 
     const min = parseInt(countInput.min || '1', 10);
@@ -50,18 +62,22 @@ function getCurrentPracticeSettingsPayload() {
     const parsedCount = parseInt(countInput.value, 10);
     const count = Number.isNaN(parsedCount) ? 10 : Math.min(Math.max(parsedCount, min), max);
 
-    // If in multi-project mode, we might need a different structure for saving
-    // But for simplicity, we save the first project's settings or the current tab's
     return {
         count,
         type: typeSelect.value,
-        tags: getSelectedTags()
+        tags: getSelectedTags(),
+        groups: groups
     };
 }
 
 function saveCurrentPracticeSettings() {
     if (!currentPracticeSelection) {
         return;
+    }
+
+    // Capture current UI before saving
+    if (currentPracticeSelection.projects && currentPracticeSelection.projects.length > 1) {
+        saveCurrentUiToSettingsMap();
     }
 
     const settings = getCurrentPracticeSettingsPayload();
@@ -118,12 +134,18 @@ function restorePracticeSettings() {
         checkbox.checked = savedTags.has(checkbox.value);
     });
 
+    const groupsInput = document.getElementById('print-groups');
+    if (savedSettings && savedSettings.groups && groupsInput) {
+        groupsInput.value = savedSettings.groups;
+    }
+
     updateTagOptions();
 }
 
 function attachPracticeSettingsListeners() {
     const countInput = document.getElementById('problem-count');
     const typeSelect = document.getElementById('problem-type');
+    const groupsInput = document.getElementById('print-groups');
     const tagCheckboxes = document.querySelectorAll('.tag-group input[type="checkbox"]');
 
     if (countInput) {
@@ -132,6 +154,10 @@ function attachPracticeSettingsListeners() {
 
     if (typeSelect) {
         typeSelect.addEventListener('change', saveCurrentPracticeSettings);
+    }
+
+    if (groupsInput) {
+        groupsInput.addEventListener('change', saveCurrentPracticeSettings);
     }
 
     tagCheckboxes.forEach((checkbox) => {
@@ -695,6 +721,9 @@ function startPractice() {
 }
 
 async function exportPdf() {
+    // Save current settings before exporting
+    saveCurrentPracticeSettings();
+
     const groupsCount = parseInt(document.getElementById('print-groups').value || '1', 10);
     
     // In multi-project mode, the "per group" count is the sum of all project counts
@@ -743,26 +772,14 @@ async function exportPdf() {
     // Dynamic sizing based on group count to fit everything on one A4 page
     // A4 printable area with 10mm margins ≈ 190mm × 277mm
     const g = allGroupsProblems.length;
-    const maxProblemsInGroup = Math.max(...allGroupsProblems.map(gp => gp.length), 1);
-    const rowsPerGroup = Math.ceil(maxProblemsInGroup / 5);
-
-    // Scale factors: 1 group = baseline, more groups = compress
     const pageMargin = g <= 1 ? 15 : (g <= 2 ? 10 : 8);
-    const headerFontSize = g <= 1 ? 20 : (g <= 2 ? 16 : 13);
-    const headerMarginBottom = g <= 1 ? 10 : (g <= 2 ? 6 : (g <= 3 ? 1 : 1));
-    const studentInfoFontSize = g <= 1 ? 13 : (g <= 2 ? 11 : 10);
-    const studentInfoMarginBottom = g <= 1 ? 10 : (g <= 2 ? 6 : (g <= 3 ? 1 : 1));
-    const studentInfoGap = g <= 1 ? 25 : (g <= 2 ? 15 : 10);
-    const problemFontSize = g <= 1 ? 18 : (g <= 2 ? 16 : (g <= 3 ? 16 : 12));
-    const problemPaddingV = g <= 1 ? 5 : (g <= 2 ? 3 : 0);
-    const gridRowGap = g <= 1 ? 12 : (g <= 2 ? 10 : (g <= 3 ? 2 : 4));
-    const gridColGap = g <= 1 ? 25 : (g <= 2 ? 15 : 5);
-    const groupPaddingBottom = g <= 1 ? 12 : (g <= 2 ? 6 : 4);
-    const groupMarginBottom = g <= 1 ? 15 : (g <= 2 ? 8 : (g <= 3 ? 3 : 2));
-    const correctionPadding = g <= 1 ? 8 : (g <= 2 ? 5 : 4);
-    const correctionFontSize = g <= 1 ? 13 : (g <= 2 ? 11 : 10);
-    const correctionHeight = g <= 1 ? 30 : (g <= 2 ? 18 : (g <= 3 ? 85 : 55));
-    const bodyLineHeight = g <= 1 ? 1.4 : (g <= 2 ? 1.25 : 1.0);
+    const problemFontSize = g <= 1 ? 26 : (g <= 2 ? 24 : (g <= 3 ? 24 : 18));
+    const gridColGap = 5;
+    const bodyLineHeight = 1.0;
+
+    // Calculate available height per group to fill the A4 page (297mm total height)
+    const totalAvailableHeight = 297 - (2 * pageMargin);
+    const groupHeight = totalAvailableHeight / g;
 
     let html = `
     <!DOCTYPE html>
@@ -786,83 +803,47 @@ async function exportPdf() {
                 width: 100%;
             }
             .group-section {
-                border-bottom: 2px dashed #999;
-                padding-bottom: ${groupPaddingBottom}px;
-                margin-bottom: ${groupMarginBottom}px;
-                position: relative;
-            }
-            .group-section:last-child {
-                border-bottom: none;
-                margin-bottom: 0;
-            }
-            .header {
-                text-align: center;
-                margin-bottom: ${headerMarginBottom}px;
-            }
-            .header h1 {
-                font-size: ${headerFontSize}px;
-                margin: 0 0 2px 0;
-                letter-spacing: 1px;
-            }
-            .student-info {
+                height: ${groupHeight}mm;
                 display: flex;
-                justify-content: flex-end;
-                gap: ${studentInfoGap}px;
-                font-size: ${studentInfoFontSize}px;
-                margin-bottom: ${studentInfoMarginBottom}px;
-                padding-right: 5px;
-            }
-            .student-info span {
-                min-width: 60px;
+                flex-direction: column;
+                box-sizing: border-box;
+                overflow: hidden;
+                border-bottom: 2px dashed #999;
+                position: relative;
             }
             .problems-container {
                 display: grid;
-                grid-template-columns: repeat(5, 1fr);
-                gap: ${gridRowGap}px ${gridColGap}px;
+                grid-template-columns: repeat(4, 1fr);
+                grid-auto-rows: 1fr;
+                gap: 0 ${gridColGap}px;
                 width: 100%;
+                height: 100%;
+                align-items: center;
             }
             .problems-container.has-word {
                 display: flex;
                 flex-direction: column;
-                gap: ${gridRowGap}px;
+                justify-content: space-around;
             }
             .problem {
                 font-size: ${problemFontSize}px;
-                padding: ${problemPaddingV}px 2px;
+                padding: 0 2px;
+                display: flex;
+                align-items: center;
             }
             .problem.word-problem {
-                line-height: 1.6;
+                line-height: ${bodyLineHeight};
                 border-bottom: 1px solid #eee;
-                padding: ${problemPaddingV + 3}px 0;
-            }
-            .problem-index {
-                font-weight: bold;
-                margin-right: 4px;
-            }
-            .answer-line {
-                margin-top: 4px;
-                font-size: ${Math.max(problemFontSize - 2, 9)}px;
-                color: #333;
-            }
-            .correction-area {
-                margin-top: ${correctionPadding}px;
-                padding: ${correctionPadding}px;
-                border: 1px solid #ccc;
-                border-style: dotted;
-                font-size: ${correctionFontSize}px;
-                color: #666;
-                border-radius: 3px;
-            }
-            .correction-title {
-                font-weight: bold;
-                margin-bottom: 1px;
+                padding: 10px 0;
                 display: block;
             }
-            .correction-lines {
-                height: ${correctionHeight}px;
+            .answer-line {
+                margin-top: 8px;
+                font-size: ${Math.max(problemFontSize - 4, 12)}px;
+                color: #333;
             }
             @media print {
-                body { padding: 0; }
+                body { padding: 0; margin: 0; }
                 .group-section { page-break-inside: avoid; }
             }
         </style>
@@ -877,14 +858,6 @@ async function exportPdf() {
 
         html += `
             <div class="group-section">
-                <div class="header">
-                    <h1>数学智能练习单 (第 ${groupIndex + 1} 组)</h1>
-                </div>
-                <div class="student-info">
-                    <span>姓名：________</span>
-                    <span>班级：________</span>
-                    <span>得分：________</span>
-                </div>
                 <div class="problems-container ${layoutClass}">
         `;
 
@@ -899,17 +872,13 @@ async function exportPdf() {
 
             html += `
                 <div class="problem${wordProblemClass}">
-                    <span class="problem-index">${pIndex + 1}.</span>${printableQuestion}
+                    ${printableQuestion}
                     ${answerLine}
                 </div>
             `;
         });
 
         html += `
-                </div>
-                <div class="correction-area">
-                    <span class="correction-title">订正栏：</span>
-                    <div class="correction-lines"></div>
                 </div>
             </div>
         `;
@@ -918,12 +887,10 @@ async function exportPdf() {
     html += `
         </div>
         <script>
-            window.onload = function() {
-                setTimeout(() => {
-                    window.print();
-                    window.close();
-                }, 500);
-            };
+            setTimeout(() => {
+                window.print();
+                window.close();
+            }, 500);
         </script>
     </body>
     </html>
@@ -1162,8 +1129,21 @@ function initializePracticePage() {
                 );
                 if (entry) {
                     projectConfigsMap[projName] = entry.practice_config || {};
-                    // Initialize settings if possible, or leave for default
-                    projectSettingsMap[projName] = {type: '', tags: [], count: 10};
+                    
+                    // Restore settings for this project if they were saved previously
+                    if (data.practice_settings && data.practice_settings[projName]) {
+                        projectSettingsMap[projName] = data.practice_settings[projName];
+                    } else if (data.practice_settings && (projects.length === 1 || !data.practice_settings.hasOwnProperty(projects[0]))) {
+                        // Fallback for case where settings might be flat (single project legacy)
+                        // Only apply as default if it's the only project
+                        if (projects.length === 1) {
+                             projectSettingsMap[projName] = data.practice_settings;
+                        } else {
+                             projectSettingsMap[projName] = {type: '', tags: [], count: 10};
+                        }
+                    } else {
+                        projectSettingsMap[projName] = {type: '', tags: [], count: 10};
+                    }
                 }
             });
 
